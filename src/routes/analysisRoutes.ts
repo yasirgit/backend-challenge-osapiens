@@ -1,26 +1,26 @@
-import { Router } from 'express';
-import { AppDataSource } from '../data-source';
-import { WorkflowFactory } from '../workflows/WorkflowFactory'; // Create a folder for factories if you prefer
-import path from 'path';
+import { Router } from "express";
+import type { DataSource } from "typeorm";
+import { AnalysisService } from "../services/AnalysisService";
+import { AnalysisController } from "../controllers/AnalysisController";
+import { asyncHandler } from "../middleware/asyncHandler";
+import { validate } from "../validation/validate";
+import { CreateAnalysisSchema } from "../validation/schemas";
 
-const router = Router();
-const workflowFactory = new WorkflowFactory(AppDataSource);
+/**
+ * Wires up the `/analysis` resource. We pass the DataSource in so that each
+ * router has its own controller/service instances and we avoid hidden
+ * module-level singletons that would couple us to the import order.
+ */
+export function createAnalysisRouter(dataSource: DataSource): Router {
+  const router = Router();
+  const analysisService = new AnalysisService(dataSource);
+  const controller = new AnalysisController(analysisService);
 
-router.post('/', async (req, res) => {
-    const { clientId, geoJson } = req.body;
-    const workflowFile = path.join(__dirname, '../workflows/example_workflow.yml');
+  router.post(
+    "/",
+    validate(CreateAnalysisSchema, "body"),
+    asyncHandler(controller.create)
+  );
 
-    try {
-        const workflow = await workflowFactory.createWorkflowFromYAML(workflowFile, clientId, JSON.stringify(geoJson));
-
-        res.status(202).json({
-            workflowId: workflow.workflowId,
-            message: 'Workflow created and tasks queued from YAML definition.'
-        });
-    } catch (error: any) {
-        console.error('Error creating workflow:', error);
-        res.status(500).json({ message: 'Failed to create workflow' });
-    }
-});
-
-export default router;
+  return router;
+}

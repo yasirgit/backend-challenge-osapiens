@@ -1,22 +1,45 @@
 import "reflect-metadata";
 import express from "express";
-import analysisRoutes from "./routes/analysisRoutes";
+import { AppDataSource } from "./data-source";
+import { createAnalysisRouter } from "./routes/analysisRoutes";
+import { createWorkflowRouter } from "./routes/workflowRoutes";
 import defaultRoute from "./routes/defaultRoute";
 import { taskWorker } from "./workers/taskWorker";
-import { AppDataSource } from "./data-source"; // Import the DataSource instance
+import { errorHandler } from "./middleware/errorHandler";
+import { notFoundHandler } from "./middleware/notFoundHandler";
+import { config } from "./config/env";
 
-const app = express();
-app.use(express.json());
-app.use("/analysis", analysisRoutes);
-app.use("/", defaultRoute);
+/**
+ * Application bootstrap.
+ *
+ * Order matters:
+ *  1. JSON body parser
+ *  2. Domain routers (analysis, workflow)
+ *  3. Default route (README rendering at `/`)
+ *  4. notFoundHandler — converts unmatched URLs into NotFoundError
+ *  5. errorHandler   — must be registered last so it catches everything
+ */
+async function bootstrap(): Promise<void> {
+  const app = express();
+  app.use(express.json({ limit: "1mb" }));
 
-AppDataSource.initialize()
-  .then(() => {
-    // Start the worker after successful DB connection
-    taskWorker();
+  app.use("/analysis", createAnalysisRouter(AppDataSource));
+  app.use("/workflow", createWorkflowRouter(AppDataSource));
+  app.use("/", defaultRoute);
 
-    app.listen(3000, () => {
-      console.log("Server is running at http://localhost:3000");
-    });
-  })
-  .catch((error) => console.log(error));
+  app.use(notFoundHandler);
+  app.use(errorHandler);
+
+  await AppDataSource.initialize();
+
+  void taskWorker(AppDataSource);
+
+  app.listen(config.port, () => {
+    console.log(`Server is running at http://localhost:${config.port}`);
+  });
+}
+
+bootstrap().catch((error: unknown) => {
+  console.error("Fatal bootstrap error:", error);
+  process.exit(1);
+});
