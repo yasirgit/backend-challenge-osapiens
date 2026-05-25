@@ -7,42 +7,21 @@ const router = express.Router();
 const staticPath = path.join(__dirname, "../../public");
 router.use("/public", express.static(staticPath));
 
-// Project root has both `Readme.md` (challenge brief + implementation notes)
-// and `README.md` (upstream "fork the project" boilerplate). We prefer the
-// lowercase file because that's where the substantive content lives. On a
-// case-insensitive filesystem (macOS) either name resolves to the same
-// inode, so this is a no-op there; on Linux (codesandbox) it picks the
-// right file.
-const readmeCandidates = [
-  path.join(__dirname, "../..", "Readme.md"),
-  path.join(__dirname, "../..", "README.md"),
-];
+const readmePath = path.join(__dirname, "../..", "README.md");
 
-function readFirstAvailable(
-  candidates: string[],
-): Promise<string> {
+function readReadme(): Promise<string> {
   return new Promise((resolve, reject) => {
-    const tryNext = (idx: number): void => {
-      if (idx >= candidates.length) {
-        reject(new Error("No README candidate could be read"));
-        return;
-      }
-      fs.readFile(candidates[idx], "utf8", (err, data) => {
-        if (err) {
-          tryNext(idx + 1);
-          return;
-        }
-        resolve(data);
-      });
-    };
-    tryNext(0);
+    fs.readFile(readmePath, "utf8", (err, data) => {
+      if (err) reject(err);
+      else resolve(data);
+    });
   });
 }
 
 router.get("/", async (req, res) => {
   let data: string;
   try {
-    data = await readFirstAvailable(readmeCandidates);
+    data = await readReadme();
   } catch (err) {
     console.error("Error reading README.md:", err);
     res.status(500).send("Error loading README.md");
