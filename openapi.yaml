@@ -1,0 +1,366 @@
+openapi: 3.0.3
+info:
+  title: Backend Challenge API
+  description: |
+    Geospatial workflow API. Creates workflows from YAML, runs tasks asynchronously,
+    and exposes status/results endpoints.
+
+    **Note:** The database is reset on every server restart (`dropSchema: true`).
+  version: 1.0.0
+
+servers:
+  - url: http://localhost:3000
+    description: Local development
+
+tags:
+  - name: Documentation
+    description: README and static assets (`defaultRoute.ts`)
+  - name: Analysis
+    description: Create workflows (`analysisRoutes.ts`)
+  - name: Workflow
+    description: Inspect workflow progress and results (`workflowRoutes.ts`)
+  - name: Meta
+    description: API documentation and OpenAPI spec (`index.ts`)
+
+paths:
+  /:
+    get:
+      tags: [Documentation]
+      summary: Render README as HTML
+      description: |
+        Serves the project README (markdown converted to styled HTML).
+        Implemented in `src/routes/defaultRoute.ts`.
+      operationId: getReadme
+      responses:
+        "200":
+          description: HTML page
+          content:
+            text/html:
+              schema:
+                type: string
+        "500":
+          description: README file could not be read
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: Error loading README.md
+
+  /public/{path}:
+    get:
+      tags: [Documentation]
+      summary: Static public assets
+      description: |
+        Serves files from the `public/` directory.
+        Implemented in `src/routes/defaultRoute.ts` via `express.static`.
+      operationId: getPublicAsset
+      parameters:
+        - name: path
+          in: path
+          required: true
+          description: Path to the file under `public/` (e.g. `image.png`)
+          schema:
+            type: string
+      responses:
+        "200":
+          description: File contents (content type depends on the asset)
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "404":
+          description: File not found
+
+  /analysis:
+    post:
+      tags: [Analysis]
+      summary: Create analysis workflow
+      description: |
+        Loads the configured workflow YAML, creates a workflow and queued tasks,
+        and returns immediately. Tasks are processed by the background worker.
+      operationId: createAnalysis
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateAnalysisRequest"
+            examples:
+              sample:
+                summary: Brazil polygon (from README)
+                value:
+                  clientId: client123
+                  geoJson:
+                    type: Polygon
+                    coordinates:
+                      - - [-63.624885, -10.311050]
+                        - [-63.624885, -10.367865]
+                        - [-63.612783, -10.367865]
+                        - [-63.612783, -10.311050]
+                        - [-63.624885, -10.311050]
+      responses:
+        "202":
+          description: Workflow created and tasks queued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateAnalysisResponse"
+        "400":
+          description: Validation error (body or GeoJSON structure)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+
+  /workflow/{id}/status:
+    get:
+      tags: [Workflow]
+      summary: Get workflow status
+      operationId: getWorkflowStatus
+      parameters:
+        - $ref: "#/components/parameters/WorkflowId"
+      responses:
+        "200":
+          description: Current workflow status and task counts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowStatusResponse"
+        "400":
+          description: Invalid workflow id (not a UUID)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "404":
+          description: Workflow not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+
+  /workflow/{id}/results:
+    get:
+      tags: [Workflow]
+      summary: Get workflow results
+      description: Returns aggregated `finalResult` only when workflow status is `completed`.
+      operationId: getWorkflowResults
+      parameters:
+        - $ref: "#/components/parameters/WorkflowId"
+      responses:
+        "200":
+          description: Completed workflow with final aggregated result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WorkflowResultsResponse"
+        "400":
+          description: Workflow not yet completed (or failed)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+        "404":
+          description: Workflow not found
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ApiErrorResponse"
+
+  /api-docs:
+    get:
+      tags: [Meta]
+      summary: Swagger UI
+      description: Interactive API documentation (redirects to `/api-docs/`).
+      operationId: getSwaggerUi
+      responses:
+        "301":
+          description: Redirect to `/api-docs/`
+        "200":
+          description: Swagger UI HTML
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /api-docs/:
+    get:
+      tags: [Meta]
+      summary: Swagger UI (index)
+      description: Interactive API documentation browser.
+      operationId: getSwaggerUiIndex
+      responses:
+        "200":
+          description: Swagger UI HTML
+          content:
+            text/html:
+              schema:
+                type: string
+
+  /openapi.yaml:
+    get:
+      tags: [Meta]
+      summary: OpenAPI specification
+      description: Raw OpenAPI 3.0 YAML document served by `index.ts`.
+      operationId: getOpenApiSpec
+      responses:
+        "200":
+          description: OpenAPI YAML
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+components:
+  parameters:
+    WorkflowId:
+      name: id
+      in: path
+      required: true
+      description: Workflow UUID
+      schema:
+        type: string
+        format: uuid
+      example: 3433c76d-f226-4c91-afb5-7dfc7accab24
+
+  schemas:
+    CreateAnalysisRequest:
+      type: object
+      required: [clientId, geoJson]
+      properties:
+        clientId:
+          type: string
+          minLength: 1
+          example: client123
+        geoJson:
+          $ref: "#/components/schemas/GeoJsonPolygon"
+
+    GeoJsonPolygon:
+      type: object
+      required: [type, coordinates]
+      properties:
+        type:
+          type: string
+          enum: [Polygon]
+        coordinates:
+          type: array
+          minItems: 1
+          description: Array of linear rings; each ring is an array of [lon, lat] pairs (min 4, first equals last)
+          items:
+            type: array
+            minItems: 4
+            items:
+              type: array
+              minItems: 2
+              maxItems: 2
+              items:
+                type: number
+              example: [-63.624885, -10.311050]
+
+    CreateAnalysisResponse:
+      type: object
+      required: [workflowId, message]
+      properties:
+        workflowId:
+          type: string
+          format: uuid
+        message:
+          type: string
+          example: Workflow created and tasks queued from YAML definition.
+
+    WorkflowStatusResponse:
+      type: object
+      required: [workflowId, status, completedTasks, totalTasks]
+      properties:
+        workflowId:
+          type: string
+          format: uuid
+        status:
+          $ref: "#/components/schemas/WorkflowStatus"
+        completedTasks:
+          type: integer
+          minimum: 0
+        totalTasks:
+          type: integer
+          minimum: 0
+
+    WorkflowResultsResponse:
+      type: object
+      required: [workflowId, status, finalResult]
+      properties:
+        workflowId:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [completed]
+        finalResult:
+          $ref: "#/components/schemas/WorkflowFinalResult"
+
+    WorkflowFinalResult:
+      type: object
+      required: [tasks, summary]
+      properties:
+        tasks:
+          type: array
+          items:
+            $ref: "#/components/schemas/WorkflowTaskSummary"
+        summary:
+          type: object
+          required: [total, completed, failed]
+          properties:
+            total:
+              type: integer
+            completed:
+              type: integer
+            failed:
+              type: integer
+
+    WorkflowTaskSummary:
+      type: object
+      required: [taskId, type, status, output]
+      properties:
+        taskId:
+          type: string
+          format: uuid
+        type:
+          type: string
+          description: Task type from workflow YAML
+          enum: [polygonArea, analysis, notification, reportGeneration]
+        status:
+          $ref: "#/components/schemas/TaskStatus"
+        output:
+          nullable: true
+          description: Parsed JSON output from the job
+        error:
+          type: string
+          description: Present when status is failed
+
+    WorkflowStatus:
+      type: string
+      enum: [initial, in_progress, completed, failed]
+
+    TaskStatus:
+      type: string
+      enum: [queued, in_progress, completed, failed]
+
+    ApiErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                - VALIDATION_ERROR
+                - BAD_REQUEST
+                - NOT_FOUND
+                - INTERNAL_SERVER_ERROR
+            message:
+              type: string
+            details:
+              description: Optional; validation errors include Zod issue list

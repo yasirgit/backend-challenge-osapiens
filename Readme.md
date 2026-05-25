@@ -439,6 +439,19 @@ Returns the aggregated `finalResult`:
 
 404 if the id is unknown, 400 if the workflow isn't completed yet.
 
+### API documentation (Swagger)
+
+Interactive OpenAPI docs are served when the server is running:
+
+- **Swagger UI:** [http://localhost:3000/api-docs](http://localhost:3000/api-docs)
+- **Raw spec:** [http://localhost:3000/openapi.yaml](http://localhost:3000/openapi.yaml)
+
+The spec file lives at `openapi.yaml` in the project root. It documents every
+route under `src/routes/` (`GET /`, `GET /public/{path}`, `POST /analysis`,
+`GET /workflow/{id}/status`, `GET /workflow/{id}/results`) plus `/api-docs` and
+`/openapi.yaml`. You can try the JSON endpoints from the UI (e.g. create a
+workflow, copy `workflowId`, then call status/results).
+
 ### Running it
 
 ```bash
