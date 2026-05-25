@@ -502,3 +502,45 @@ Covers the job implementations, workflow factory validation (including the
 `dependsOn` resolution), finalizer status derivation, zod schemas, and the
 global error handler. ~37 unit tests, runs in under 3 seconds.
 
+## Further consideration and improvement
+
+This implementation fits a single-process demo. The points below matter if you
+extend it toward production or multi-instance deployment.
+
+### Circular dependencies
+
+`WorkflowFactory` rejects self-references and missing `dependsOn` targets, but
+not cycles (e.g. step 2 depends on 4 and step 4 depends on 2). At runtime both
+tasks stay `queued` forever — a deadlock. Cascade failure only runs when a
+dependency is `failed`, not when tasks are mutually blocked.
+
+**Improvement:** detect cycles at YAML load time (topological sort / DFS) and
+return `400` with a clear error. Optionally add a runtime deadlock detector for
+workflows stuck with only blocked `queued` tasks.
+
+### Multiple workers and regions
+
+The app runs one in-process poller (`taskWorker`) with no task lease or claim.
+SQLite is local to the machine. Running several workers against one DB risks
+duplicate execution (two pollers read the same `queued` row). Separate regions
+with separate DB files do not share workflow state.
+
+**Improvement:** atomic task claiming (`UPDATE … WHERE status = 'queued'`), a
+shared database (e.g. Postgres), idempotent jobs, transactional cascade on
+failure, and optional per-workflow queue partitioning or events when a
+dependency completes.
+
+### Scaling bottlenecks
+
+| Area | Limit today |
+|------|-------------|
+| Throughput | One task per poll iteration; default 1500 ms poll interval |
+| Concurrency | Single worker loop per process; no horizontal-safe locking |
+| Storage | SQLite; `dropSchema: true` wipes data on restart |
+| Jobs | Long-running work blocks the poller; no dedicated job queue |
+| Reports | `ReportGenerationJob` loads all workflow tasks each run |
+
+**Improvement:** job queue + worker pool, Postgres with indexes on
+`(status, dependencyId)`, shorter polling or event-driven readiness, stale
+`in_progress` recovery via leases, and backpressure on `POST /analysis`.
+
