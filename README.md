@@ -332,3 +332,217 @@ Implement an API endpoint to retrieve the final results of a completed workflow.
   - Document the API endpoints with request and response examples.
 
 ---
+
+## Notes on the implementation
+
+Quick rundown of what I changed and how to poke at it.
+
+### Folder layout
+
+One concern per folder. The original code had `Task` importing from
+`workers/taskRunner` and the runner importing the entity back, just to share
+enums; I moved the enums into `src/types/` to break the loop.
+
+```
+src/
+  config/        env.ts (PORT, poll interval, YAML path)
+  types/         TaskStatus, WorkflowStatus, JobOutput
+  models/        Task (+ output, errorMessage, self-ref dependency),
+                 Workflow (+ name, finalResult), Result
+  dtos/          request/response shapes the frontend will consume
+  validation/    zod schemas + a validate(schema, source) middleware
+  errors/        AppError base + NotFound/BadRequest/Validation
+  middleware/    asyncHandler, errorHandler, notFoundHandler
+  services/      AnalysisService, WorkflowService, WorkflowFinalizer
+  controllers/   thin HTTP -> service adapters
+  routes/        analysisRoutes, workflowRoutes, defaultRoute
+  jobs/          + PolygonAreaJob, + ReportGenerationJob
+  workers/       taskRunner, taskWorker
+  workflows/     WorkflowFactory + example_workflow.yml
+  data-source.ts, index.ts
+```
+
+### YAML grammar
+
+Steps can now declare an optional `dependsOn: <stepNumber>`. The factory
+rejects definitions with duplicate step numbers, self-references, missing
+dependency targets, or unknown task types.
+
+```yaml
+name: "geospatial_workflow"
+steps:
+  - taskType: "polygonArea"
+    stepNumber: 1
+  - taskType: "analysis"
+    stepNumber: 2
+  - taskType: "notification"
+    stepNumber: 3
+    dependsOn: 2
+  - taskType: "reportGeneration"
+    stepNumber: 4
+    dependsOn: 3
+```
+
+Registered task types right now:
+
+- `polygonArea` - area in m² via `@turf/area`
+- `analysis` - which country contains the polygon
+- `notification` - fake email send (sleeps 250ms)
+- `reportGeneration` - aggregates outputs from preceding tasks
+
+If a queued task's dependency is in `failed`, the worker cascades the failure
+to the dependent task with `errorMessage: "Cascaded failure: dependency task
+failed"`. Otherwise one failed step would leave the workflow hanging forever.
+
+### How the worker picks the next task
+
+One SQL query, no in-memory filtering:
+
+```
+WHERE task.status = 'queued'
+  AND (task.dependencyId IS NULL OR dep.status = 'completed')
+ORDER BY task.stepNumber ASC
+```
+
+The runner gets the task with `dependency` and `workflow` joined-and-selected,
+so the dependency's `output` is available on `task.dependency.output` when the
+job runs. The runner pre-parses it and passes it on the `JobContext` as
+`dependencyOutput` so jobs don't have to `JSON.parse` themselves.
+
+### Endpoints
+
+Errors share one envelope:
+
+```json
+{ "error": { "code": "NOT_FOUND", "message": "Workflow ... not found" } }
+```
+
+`POST /analysis`
+
+```json
+{
+  "clientId": "client123",
+  "geoJson": {
+    "type": "Polygon",
+    "coordinates": [
+      [
+        [-63.624885, -10.31105],
+        [-63.624885, -10.367865],
+        [-63.612783, -10.367865],
+        [-63.612783, -10.31105],
+        [-63.624885, -10.31105]
+      ]
+    ]
+  }
+}
+```
+
+Returns 202 with `{ workflowId, message }`. Body is validated by zod; missing
+fields, wrong types, or coordinates that aren't an array of `[number, number]`
+get a 400 with per-field details.
+
+`GET /workflow/:id/status`
+
+```json
+{
+  "workflowId": "...",
+  "status": "in_progress",
+  "completedTasks": 2,
+  "totalTasks": 4
+}
+```
+
+404 if the id is unknown. Bad-UUID input gives 400 (zod rejects it before the
+service is hit).
+
+`GET /workflow/:id/results`
+
+Returns the aggregated `finalResult`:
+
+```json
+{
+  "workflowId": "...",
+  "status": "completed",
+  "finalResult": {
+    "tasks": [
+      {
+        "taskId": "...",
+        "type": "polygonArea",
+        "status": "completed",
+        "output": { "areaSqMeters": 8487462.7 }
+      },
+      {
+        "taskId": "...",
+        "type": "analysis",
+        "status": "completed",
+        "output": { "country": "Brazil" }
+      },
+      {
+        "taskId": "...",
+        "type": "notification",
+        "status": "completed",
+        "output": { "delivered": true }
+      },
+      {
+        "taskId": "...",
+        "type": "reportGeneration",
+        "status": "completed",
+        "output": { "workflowId": "...", "tasks": [], "finalReport": "..." }
+      }
+    ],
+    "summary": { "total": 4, "completed": 4, "failed": 0 }
+  }
+}
+```
+
+404 if the id is unknown, 400 if the workflow isn't completed yet.
+
+### Running it
+
+```bash
+npm install
+npm start
+```
+
+If the `sqlite3` native build dies with a `No module named 'distutils'` error
+(Python 3.12+ removed it), install setuptools and rebuild:
+
+```bash
+python3 -m pip install --user --break-system-packages setuptools
+npm rebuild sqlite3
+```
+
+Then:
+
+```bash
+curl -X POST http://localhost:3000/analysis \
+  -H "Content-Type: application/json" \
+  -d '{"clientId":"client123","geoJson":{"type":"Polygon","coordinates":[[[-63.6249,-10.3110],[-63.6249,-10.3679],[-63.6128,-10.3679],[-63.6128,-10.3110],[-63.6249,-10.3110]]]}}'
+
+curl http://localhost:3000/workflow/<id>/status
+curl http://localhost:3000/workflow/<id>/results
+```
+
+Default poll interval is 1500 ms. Set `WORKER_POLL_INTERVAL_MS=200` for snappier
+local runs.
+
+Heads up: `data-source.ts` keeps `dropSchema: true`, so every restart wipes the
+DB and any workflowId you held onto.
+
+### Tests
+
+Vitest, in-memory sqlite, no network. Run once:
+
+```bash
+npm test
+```
+
+Or watch mode:
+
+```bash
+npm run test:watch
+```
+
+Covers the job implementations, workflow factory validation (including the
+`dependsOn` resolution), finalizer status derivation, zod schemas, and the
+global error handler. ~37 unit tests, runs in under 3 seconds.
